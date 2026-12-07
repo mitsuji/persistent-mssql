@@ -35,6 +35,7 @@ import Data.Conduit (runConduit, (.|))
 import qualified Data.Conduit.List as CL
 import Data.Int (Int64)
 import Data.Maybe (fromMaybe, isNothing)
+import Data.Ratio ((%))
 import Data.Pool (Pool, destroyAllResources)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -49,6 +50,9 @@ import Database.Persist.TH
 import Database.MSSQLServer.Query (SqlError)
 
 import Database.Persist.MSSQL
+
+import qualified Results
+import qualified Values
 
 share [mkPersist sqlSettings, mkMigrate "migrateAll"] [persistLowerCase|
 Person sql=pm_person
@@ -88,6 +92,8 @@ tables :: [Text]
 tables =
   [ "pm_blog_post", "pm_person", "pm_typed", "pm_pair", "pm_num"
   , "pm_mig_b", "pm_mig_a", "pm_mig_child", "pm_mig_parent"
+  , "pm_multi", "pm_null_key", "[pm_odd]]ref]", "[pm_odd]]name]", "pm_sqltype"
+  , "pm_null_u", "pm_fk_child", "pm_fk_parent"
   ]
 
 dropTables :: MonadIO m => ReaderT SqlBackend m ()
@@ -153,6 +159,92 @@ MigChild sql=pm_mig_child
   deriving Show Eq
 |]
 
+-- The edge cases of upserts, of names, of sqltype=
+share [mkPersist sqlSettings, mkMigrate "migrateEdges"] [persistLowerCase|
+Multi sql=pm_multi
+  a Text maxlen=20
+  b Text maxlen=20
+  v Int
+  sq Int Maybe generated=POWER(v,2)
+  UniqueMultiA a
+  UniqueMultiB b
+  deriving Show Eq
+NullKey sql=pm_null_key
+  code Text Maybe maxlen=20
+  v Int
+  UniqueNullKey code !force
+  deriving Show Eq
+Odd sql=pm_odd]name
+  col Text sql=col]x maxlen=50
+  v Int sql=v[1]
+  UniqueOddCol col
+  deriving Show Eq
+OddRef sql=pm_odd]ref
+  odd OddId sql=odd]id
+  deriving Show Eq
+SqlTyped sql=pm_sqltype
+  vc Text sqltype=varchar(20)
+  nc Text sqltype=nchar(5)
+  g Text sqltype=uniqueidentifier
+  x Text sqltype=xml
+  ti Int sqltype=tinyint
+  si Int sqltype=smallint
+  m Rational sqltype=money
+  sm Rational sqltype=smallmoney
+  d Rational sqltype=decimal(10,2)
+  r Double sqltype=real
+  dto UTCTime sqltype=datetimeoffset
+  dt UTCTime sqltype=datetime
+  sdt UTCTime sqltype=smalldatetime
+  t TimeOfDay sqltype=time(3)
+  dt2 UTCTime sqltype=datetime2(0)
+  vb B.ByteString sqltype=varbinary(16)
+  vmax Text sqltype=varchar(max)
+  deriving Show Eq
+|]
+
+-- A unique key on a column made nullable, and back
+share [mkPersist sqlSettings, mkMigrate "migrateNullU1"] [persistLowerCase|
+NullU1 sql=pm_null_u
+  code Text maxlen=20
+  UniqueNullU1 code sql=pm_null_u_code
+  deriving Show Eq
+|]
+
+share [mkPersist sqlSettings, mkMigrate "migrateNullU2"] [persistLowerCase|
+NullU2 sql=pm_null_u
+  code Text Maybe maxlen=20
+  UniqueNullU2 code sql=pm_null_u_code !force
+  deriving Show Eq
+|]
+
+share [mkPersist sqlSettings, mkMigrate "migrateNullU3"] [persistLowerCase|
+NullU3 sql=pm_null_u
+  code Text maxlen=30
+  UniqueNullU3 code sql=pm_null_u_code
+  deriving Show Eq
+|]
+
+-- A column with a foreign key, removed
+share [mkPersist sqlSettings, mkMigrate "migrateFkCol1"] [persistLowerCase|
+FkParent sql=pm_fk_parent
+  name Text
+  deriving Show Eq
+FkChild sql=pm_fk_child
+  parent FkParentId
+  x Int
+  deriving Show Eq
+|]
+
+share [mkPersist sqlSettings, mkMigrate "migrateFkCol2"] [persistLowerCase|
+FkParent2 sql=pm_fk_parent
+  name Text
+  deriving Show Eq
+FkChild2 sql=pm_fk_child
+  x Int
+  deriving Show Eq
+|]
+
 main :: IO ()
 main = do
   mhost <- lookupEnv "MSSQL_HOST"
@@ -173,22 +265,33 @@ main = do
             , csTrustServerCertificate = isNothing caFile
             }
       pool <- runNoLoggingT (createMSSQLPool settings 4)
-      void $ flip runSqlPool pool $ dropTables >> runMigrationQuiet migrateAll
-      hspec (spec settings pool)
+      void $ flip runSqlPool pool $ dropTables >> runMigrationQuiet migrateAll >> runMigrationQuiet migrateEdges
+      hspec $ do
+        spec settings pool
+        Values.spec pool
+        before_ (cleanAll pool) (Results.spec settings pool)
       destroyAllResources pool
 
 type DB a = ReaderT SqlBackend (ResourceT IO) a
+
+cleanAll :: Pool SqlBackend -> IO ()
+cleanAll pool = runResourceT . flip runSqlPool pool $ do
+  deleteWhere ([] :: [Filter BlogPost])
+  deleteWhere ([] :: [Filter Person])
+  deleteWhere ([] :: [Filter Typed])
+  deleteWhere ([] :: [Filter Pair])
+  deleteWhere ([] :: [Filter Counter])
+  deleteWhere ([] :: [Filter Multi])
+  deleteWhere ([] :: [Filter NullKey])
+  deleteWhere ([] :: [Filter OddRef])
+  deleteWhere ([] :: [Filter Odd])
+  deleteWhere ([] :: [Filter SqlTyped])
 
 spec :: ConnectSettings -> Pool SqlBackend -> Spec
 spec settings pool = do
   let db :: DB a -> IO a
       db = runResourceT . flip runSqlPool pool
-      clean = db $ do
-        deleteWhere ([] :: [Filter BlogPost])
-        deleteWhere ([] :: [Filter Person])
-        deleteWhere ([] :: [Filter Typed])
-        deleteWhere ([] :: [Filter Pair])
-        deleteWhere ([] :: [Filter Counter])
+      clean = cleanAll pool
 
   before_ clean $ do
     describe "CRUD" $ do
@@ -474,3 +577,139 @@ spec settings pool = do
         count ([] :: [Filter MigChild]) >>= liftIO . (`shouldBe` 1)
         delete p
         count ([] :: [Filter MigChild]) >>= liftIO . (`shouldBe` 0)
+
+      it "switches a unique constraint to a filtered unique index when its column is made nullable, and back" $ do
+        let uniques = rawSql "SELECT i.name, CAST(i.is_unique_constraint AS INT), CAST(i.has_filter AS INT) FROM sys.indexes i WHERE i.object_id = OBJECT_ID('pm_null_u') AND i.is_unique = 1 AND i.is_primary_key = 0" []
+              :: DB [(Single Text, Single Int, Single Int)]
+        db $ do
+          rawExecute "DROP TABLE IF EXISTS pm_null_u" []
+          void $ runMigrationQuiet migrateNullU1
+        db $ do
+          getMigration migrateNullU1 >>= liftIO . (`shouldBe` [])
+          uniques >>= liftIO . (`shouldBe` [(Single "pm_null_u_code", Single 1, Single 0)])
+          insert_ (NullU1 "a")
+        void $ db $ runMigrationQuiet migrateNullU2
+        db $ do
+          getMigration migrateNullU2 >>= liftIO . (`shouldBe` [])
+          uniques >>= liftIO . (`shouldBe` [(Single "pm_null_u_code", Single 0, Single 1)])
+          insert_ (NullU2 Nothing)
+          insert_ (NullU2 Nothing)
+          insertUnique (NullU2 (Just "a")) >>= liftIO . (`shouldBe` Nothing)
+          deleteWhere [NullU2Code ==. Nothing]
+        void $ db $ runMigrationQuiet migrateNullU1
+        db $ do
+          getMigration migrateNullU1 >>= liftIO . (`shouldBe` [])
+          uniques >>= liftIO . (`shouldBe` [(Single "pm_null_u_code", Single 1, Single 0)])
+        -- a longer column, with the same unique constraint
+        void $ db $ runMigrationQuiet migrateNullU3
+        db $ do
+          getMigration migrateNullU3 >>= liftIO . (`shouldBe` [])
+          columnType "pm_null_u" "code" >>= liftIO . (`shouldBe` [(Single "nvarchar", Single 60, Single False)])
+          uniques >>= liftIO . (`shouldBe` [(Single "pm_null_u_code", Single 1, Single 0)])
+          selectList [] [] >>= liftIO . (`shouldBe` [NullU3 "a"]) . map entityVal
+
+      it "drops the foreign key of a removed column" $ do
+        db $ do
+          rawExecute "DROP TABLE IF EXISTS pm_fk_child" []
+          rawExecute "DROP TABLE IF EXISTS pm_fk_parent" []
+          void $ runMigrationQuiet migrateFkCol1
+        db $ do
+          p <- insert (FkParent "p")
+          insert_ (FkChild p 1)
+        void $ db $ runMigrationUnsafeQuiet migrateFkCol2
+        db $ do
+          getMigration migrateFkCol2 >>= liftIO . (`shouldBe` [])
+          fks <- rawSql "SELECT name FROM sys.foreign_keys WHERE parent_object_id = OBJECT_ID('pm_fk_child')" []
+          liftIO $ (fks :: [Single Text]) `shouldBe` []
+          selectList [] [] >>= liftIO . (`shouldBe` [FkChild2 1]) . map entityVal
+
+      it "has nothing to do for the types of sqltype=, and round-trips their values" $ db $ do
+        getMigration migrateEdges >>= liftIO . (`shouldBe` [])
+        let d0 = fromGregorian 2024 2 29
+            v = SqlTyped
+              { sqlTypedVc = "abc", sqlTypedNc = "ab", sqlTypedG = "6f9619ff-8b86-d011-b42d-00c04fc964ff"
+              , sqlTypedX = "<a/>", sqlTypedTi = 255, sqlTypedSi = -32768
+              , sqlTypedM = 922337203685477.5807, sqlTypedSm = -214748.3648, sqlTypedD = 12345678.91
+              , sqlTypedR = 1.5, sqlTypedDto = UTCTime d0 3723.1234567, sqlTypedDt = UTCTime d0 3723
+              , sqlTypedSdt = UTCTime d0 3720, sqlTypedT = TimeOfDay 1 2 3.456, sqlTypedDt2 = UTCTime d0 3723
+              , sqlTypedVb = "\0\1\2", sqlTypedVmax = T.replicate 10000 "x" }
+        k <- insert v
+        -- nchar(5) is padded
+        get k >>= liftIO . (`shouldBe` Just v { sqlTypedNc = "ab   " })
+        -- datetime is rounded to 1/300 s, smalldatetime to the minute, datetime2(0) to the second
+        k' <- insert v { sqlTypedDt = UTCTime d0 3723.004, sqlTypedSdt = UTCTime d0 3725, sqlTypedDt2 = UTCTime d0 3723.6 }
+        get k' >>= liftIO . (`shouldBe` Just (UTCTime d0 (3723 + fromRational (1 % 300)), sqlTypedSdt v, UTCTime d0 3724))
+          . fmap (\x -> (sqlTypedDt x, sqlTypedSdt x, sqlTypedDt2 x))
+        selectList [SqlTypedVc ==. "abc", SqlTypedTi ==. 255, SqlTypedM ==. 922337203685477.5807] []
+          >>= liftIO . (`shouldBe` 2) . length
+
+      it "migrates and uses tables and columns with ] in their names" $ db $ do
+        getMigration migrateEdges >>= liftIO . (`shouldBe` [])
+        k <- insert (Odd "a]b" 1)
+        r <- insert (OddRef k)
+        get k >>= liftIO . (`shouldBe` Just (Odd "a]b" 1))
+        getBy (UniqueOddCol "a]b") >>= liftIO . (`shouldBe` Just (Entity k (Odd "a]b" 1)))
+        update k [OddV +=. 1]
+        Entity _ u <- upsert (Odd "a]b" 0) [OddV +=. 10]
+        liftIO $ u `shouldBe` Odd "a]b" 12
+        putMany [Odd "a]b" 3, Odd "c" 4]
+        let k2 = toSqlKey 100 :: Key Odd
+        insertKey k2 (Odd "d" 5)
+        repsert k2 (Odd "d" 6)
+        repsertMany [(k2, Odd "d" 7), (toSqlKey 101, Odd "e" 8)]
+        selectList [] [Asc OddCol] >>= liftIO . (`shouldBe` [("a]b", 3), ("c", 4), ("d", 7), ("e", 8)])
+          . map ((\o -> (oddCol o, oddV o)) . entityVal)
+        selectList [OddRefOdd ==. k] [] >>= liftIO . (`shouldBe` [r]) . map entityKey
+        delete r
+        deleteWhere [OddCol <-. ["a]b", "c"]]
+        count ([] :: [Filter Odd]) >>= liftIO . (`shouldBe` 2)
+
+    describe "upsert edge cases" $ do
+      let multis = selectList [] [Asc MultiA] >>= return . map entityVal :: DB [Multi]
+      it "puts many by any of the unique keys, the last of duplicates, without the generated column" $ db $ do
+        -- not insertMany_: in persistent (2.18), it does not take an entity
+        -- with a generated field
+        mapM_ insert_ [Multi "a1" "b1" 1 Nothing, Multi "a2" "b2" 2 Nothing]
+        putMany [ Multi "a1" "x1" 10 Nothing      -- by a
+                , Multi "y2" "b2" 20 Nothing      -- by b
+                , Multi "a3" "b3" 30 Nothing      -- new
+                , Multi "a3" "b3" 31 Nothing      -- the same, later
+                ]
+        multis >>= liftIO . (`shouldBe`
+          [Multi "a1" "x1" 10 (Just 100), Multi "a3" "b3" 31 (Just 961), Multi "y2" "b2" 20 (Just 400)])
+      it "upserts by any unique key, with the generated column" $ db $ do
+        Entity k m <- upsertBy (UniqueMultiB "b") (Multi "a" "b" 3 Nothing) [MultiV +=. 1]
+        liftIO $ m `shouldBe` Multi "a" "b" 3 (Just 9)
+        Entity k' m' <- upsertBy (UniqueMultiB "b") (Multi "z" "b" 3 Nothing) [MultiV +=. 1]
+        liftIO $ (k', m') `shouldBe` (k, Multi "a" "b" 4 (Just 16))
+        repsert k (Multi "c" "d" 5 Nothing)
+        repsertMany [(k, Multi "c" "d" 6 Nothing), (toSqlKey 500, Multi "e" "f" 7 Nothing)]
+        multis >>= liftIO . (`shouldBe` [Multi "c" "d" 6 (Just 36), Multi "e" "f" 7 (Just 49)])
+      it "upserts and puts many with a nullable unique key" $ db $ do
+        Entity _ a <- upsert (NullKey Nothing 1) [NullKeyV +=. 1]
+        Entity _ b <- upsert (NullKey Nothing 2) [NullKeyV +=. 1]
+        Entity _ c <- upsert (NullKey (Just "x") 3) [NullKeyV +=. 1]
+        Entity _ d <- upsert (NullKey (Just "x") 3) [NullKeyV +=. 1]
+        liftIO $ map nullKeyV [a, b, c, d] `shouldBe` [1, 2, 3, 4]
+        putMany [NullKey Nothing 5, NullKey (Just "x") 6, NullKey (Just "y") 7]
+        selectList [] [Asc NullKeyV] >>= liftIO . (`shouldBe` [(Nothing, 1), (Nothing, 2), (Nothing, 5), (Just "x", 6), (Just "y", 7)])
+          . map ((\n -> (nullKeyCode n, nullKeyV n)) . entityVal)
+      it "repserts many with a composite key, and puts many without unique keys" $ db $ do
+        insert_ (Pair 1 "x" "old")
+        repsertMany [(PairKey 1 "x", Pair 1 "x" "new"), (PairKey 2 "y", Pair 2 "y" "b")]
+        putMany [Pair 3 "z" "c"]
+        selectList [] [Asc PairA] >>= liftIO . (`shouldBe` [Pair 1 "x" "new", Pair 2 "y" "b", Pair 3 "z" "c"]) . map entityVal
+      it "puts many rows, of more than 2100 parameters" $ db $ do
+        putMany [ Person (T.pack ("p" ++ show i)) (Just i) Nothing | i <- [1 .. 1000 :: Int] ]
+        count ([] :: [Filter Person]) >>= liftIO . (`shouldBe` 1000)
+        putMany [ Person (T.pack ("p" ++ show i)) (Just (i * 2)) Nothing | i <- [500 .. 1500 :: Int] ]
+        count ([] :: [Filter Person]) >>= liftIO . (`shouldBe` 1500)
+        selectFirst [PersonName ==. "p1000"] [] >>= liftIO . (`shouldBe` Just (Just 2000)) . fmap (personAge . entityVal)
+      it "selects, updates and deletes with lists of more than 2100 values" $ db $ do
+        ks <- insertMany [ Counter i | i <- [1 .. 3000] ]
+        selectList [CounterId <-. ks] [] >>= liftIO . (`shouldBe` 3000) . length
+        count [CounterN <-. [1 .. 2500]] >>= liftIO . (`shouldBe` 2500)
+        updateWhere [CounterN /<-. [1 .. 2200]] [CounterN *=. 2]
+        count [CounterN >. 3000] >>= liftIO . (`shouldBe` 800)
+        deleteWhere [CounterId <-. take 2200 ks]
+        count ([] :: [Filter Counter]) >>= liftIO . (`shouldBe` 800)
