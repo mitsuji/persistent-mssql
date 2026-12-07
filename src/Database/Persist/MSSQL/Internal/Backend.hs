@@ -98,6 +98,10 @@ connectionBackend logFunc raw = do
 maxParams :: Int
 maxParams = 1000
 
+-- | The parameters of a request, at most.
+maxRequestParams :: Int
+maxRequestParams = 2100
+
 rawConnectionKey :: Vault.Key MSSQL.Connection
 rawConnectionKey = unsafePerformIO Vault.newKey
 {-# NOINLINE rawConnectionKey #-}
@@ -148,13 +152,20 @@ withConn c act = modifyMVar (connActive c) $ \a -> do
   return (Nothing, r)
 
 -- | The SQL and the parameters of a statement.
+--
+-- SQL Server takes at most 2100 parameters in a request: the values of a
+-- statement of more are in its SQL ('literal'), as of a long list of
+-- @<-.@ or a large @putMany@.
 render :: [Chunk] -> [PersistValue] -> IO (Text, [P.Param])
 render chunks vals = case renderSql chunks [ inline a | a <- args ] of
   Nothing -> throwIO $ ErrorCall $ "persistent-mssql: " ++ show (length vals)
                ++ " value(s) for " ++ show (length [ () | Hole <- chunks ]) ++ " placeholder(s)"
   Just sql -> return (sql, zipWith param [1 ..] [ p | Param p <- args ])
   where
-    args = map toArg vals
+    args0 = map toArg vals
+    args
+      | length [ () | Param _ <- args0 ] <= maxRequestParams = args0
+      | otherwise = zipWith (\v a -> maybe a Inline (literal v)) vals args0
     inline a = case a of
       Inline s -> Just s
       Param _ -> Nothing

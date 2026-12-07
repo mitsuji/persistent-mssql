@@ -42,8 +42,16 @@ main = runStdoutLoggingT $ withMSSQLPool settings 10 $ \pool ->
   on the connection meanwhile (the rest of the rows are then read into
   memory).
 - `exists` / `existsBy` are rewritten to `SELECT CASE WHEN EXISTS(...)`.
+- SQL Server takes at most 2100 parameters in a request: the values of a
+  statement of more (a long list of `<-.`, a large `putMany`) are written in
+  its SQL, as literals of the types of the parameters.
 - `upsert` / `upsertBy` are one `MERGE` statement; so are `putMany` and
-  `repsertMany` (one statement for all the records: at most 2100 values).
+  `repsertMany` (one statement for all the records). `putMany` matches the
+  rows by any of the unique keys and updates all the fields but the primary
+  key, as `ON DUPLICATE KEY UPDATE` of MySQL. A NULL in a unique key
+  matches no row: the record is inserted.
+- `insertMany_` of an entity with a generated field fails in persistent
+  (2.18): it lists all the fields, with values for those not generated.
 - `insertKey`, `repsert` and the like put a value in the `IDENTITY` column:
   they run with `SET IDENTITY_INSERT ... ON`.
 

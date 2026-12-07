@@ -161,6 +161,34 @@ main = hspec $ do
       param (PersistArray [PersistBool True, PersistNull]) `shouldBe` Just (unParam (toParamValue ("[true,null]" :: Text)))
       param (PersistMap [("k", PersistDouble 0.5)]) `shouldBe` Just (unParam (toParamValue ("[[\"k\",0.5]]" :: Text)))
 
+  describe "literal" $ do
+    it "writes every value as SQL of the type of its parameter" $ do
+      let day = fromGregorian 2024 2 9
+      literal (PersistText "a'b 日本") `shouldBe` Just "N'a''b 日本'"
+      literal (PersistText "") `shouldBe` Just "N''"
+      literal (PersistByteString (B.pack [0, 15, 16, 255])) `shouldBe` Just "0x000f10ff"
+      literal (PersistByteString "") `shouldBe` Just "0x"
+      literal (PersistInt64 minBound) `shouldBe` Just "CAST(-9223372036854775808 AS BIGINT)"
+      literal (PersistDouble 1.5) `shouldBe` Just "CAST(1.5e0 AS FLOAT)"
+      literal (PersistDouble (-1.0e-300)) `shouldBe` Just "CAST(-1.0e-300 AS FLOAT)"
+      literal (PersistRational 12.345) `shouldBe` Just "CAST(12.345 AS DECIMAL(38,3))"
+      literal (PersistRational (-1 / 1000)) `shouldBe` Just "CAST(-0.001 AS DECIMAL(38,3))"
+      literal (PersistRational 100) `shouldBe` Just "CAST(100 AS DECIMAL(38,0))"
+      literal (PersistRational (1 / 4)) `shouldBe` Just "CAST(0.25 AS DECIMAL(38,2))"
+      literal (PersistRational (1 / 3)) `shouldBe` Just "CAST(3.333333333333333e-1 AS FLOAT)"
+      literal (PersistBool True) `shouldBe` Just "CAST(1 AS BIT)"
+      literal (PersistDay (fromGregorian 1 1 1)) `shouldBe` Just "CAST('0001-01-01' AS DATE)"
+      literal (PersistTimeOfDay (TimeOfDay 1 2 3.123456789)) `shouldBe` Just "CAST('01:02:03.1234567' AS TIME(7))"
+      literal (PersistUTCTime (UTCTime day 86399.99999999)) `shouldBe` Just "CAST('2024-02-09 23:59:59.9999999' AS DATETIME2(7))"
+      literal PersistNull `shouldBe` Just "NULL"
+      literal (PersistList [PersistText "a'"]) `shouldBe` Just "N'[\"sa''\"]'"
+      literal (PersistObjectId "\1") `shouldBe` Just "0x01"
+      literal (PersistLiteral_ Escaped "x'") `shouldBe` Just "N'x'''"
+      literal (PersistLiteral_ Unescaped "DEFAULT") `shouldBe` Just "DEFAULT"
+    it "has no literal of a float that is not finite" $ do
+      literal (PersistDouble (1 / 0)) `shouldBe` Nothing
+      literal (PersistDouble (0 / 0)) `shouldBe` Nothing
+
   describe "migration types" $ do
     it "shows the types of persistent" $ do
       showSqlType SqlString Nothing `shouldBe` "NVARCHAR(MAX)"

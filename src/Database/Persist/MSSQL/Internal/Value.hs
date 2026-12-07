@@ -4,6 +4,7 @@
 module Database.Persist.MSSQL.Internal.Value
   ( Arg (..)
   , toArg
+  , literal
   , fromColumn
   , decimalBytes
   , bytesDecimal
@@ -14,11 +15,13 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as LB
 
 import Data.Ratio (denominator, numerator, (%))
+import Numeric (showEFloat, showHex)
+import Text.Printf (printf)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Text.Encoding.Error (lenientDecode)
-import Data.Time (Day, TimeOfDay, LocalTime, ZonedTime, localTimeToUTC, utcToLocalTime, utc, zonedTimeToUTC)
+import Data.Time (Day, TimeOfDay, LocalTime (..), ZonedTime, localTimeToUTC, utcToLocalTime, utc, zonedTimeToUTC, showGregorian, timeOfDayToTime)
 import qualified Data.UUID.Types as UUID
 import Data.Word (Word8)
 
@@ -62,12 +65,18 @@ toArg v = case v of
 -- | @decimal(38, s)@ when the number has a finite decimal expansion that
 -- fits, @float@ otherwise.
 rationalParam :: Rational -> ParamValue
-rationalParam r = case decimalScale (denominator r) of
-  Just s | s <= 38, abs n < 10 ^ (38 :: Int) ->
+rationalParam r = case rationalDecimal r of
+  Just (n, s) ->
     let ti = TIDecimalN 38 (fromIntegral s)
     in ParamValue ti (Just (LB.fromStrict (decimalBytes 16 n)))
+  Nothing -> toParamValue (fromRational r :: Double)
+
+-- | The digits and the scale of a number of @decimal(38, s)@.
+rationalDecimal :: Rational -> Maybe (Integer, Int)
+rationalDecimal r = case decimalScale (denominator r) of
+  Just s | s <= 38, abs n < 10 ^ (38 :: Int) -> Just (n, s)
     where n = numerator r * 10 ^ s `div` denominator r
-  _ -> toParamValue (fromRational r :: Double)
+  _ -> Nothing
   where
     -- the scale of d = 2^a 5^b: max a b
     decimalScale :: Integer -> Maybe Int
@@ -76,6 +85,50 @@ rationalParam r = case decimalScale (denominator r) of
                      in if d'' == 1 then Just (max a b) else Nothing
     factor p d k | d `mod` p == 0 = factor p (d `div` p) (k + 1)
                  | otherwise = (k :: Int, d)
+
+-- | A value as SQL, of the type of its parameter ('toArg'): for a statement
+-- of more parameters than SQL Server takes (2100). 'Nothing' for a value
+-- that has no literal (a @float@ that is not finite).
+literal :: PersistValue -> Maybe Text
+literal v = case v of
+  PersistText t -> Just (text t)
+  PersistByteString b -> Just (bytes b)
+  PersistInt64 i -> Just (cast (show i) "BIGINT")
+  PersistDouble d -> double d
+  PersistRational r -> case rationalDecimal r of
+    Just (n, s) -> Just (cast (decimalText n s) ("DECIMAL(38," ++ show s ++ ")"))
+    Nothing -> double (fromRational r :: Double)
+  PersistBool b -> Just (cast (if b then "1" else "0") "BIT")
+  PersistDay d -> Just (cast ("'" ++ showGregorian d ++ "'") "DATE")
+  PersistTimeOfDay t -> Just (cast ("'" ++ time t ++ "'") "TIME(7)")
+  PersistUTCTime t -> let LocalTime d tod = utcToLocalTime utc t
+                      in Just (cast ("'" ++ showGregorian d ++ " " ++ time tod ++ "'") "DATETIME2(7)")
+  PersistNull -> Just (T.pack "NULL")
+  PersistList l -> Just (text (listToJSON l))
+  PersistMap m -> Just (text (mapToJSON m))
+  PersistArray l -> Just (text (listToJSON l))
+  PersistObjectId b -> Just (bytes b)
+  PersistLiteral_ Unescaped b -> Just (TE.decodeUtf8With lenientDecode b)
+  PersistLiteral_ _ b -> Just (text (TE.decodeUtf8With lenientDecode b))
+  where
+    cast x ty = T.pack ("CAST(" ++ x ++ " AS " ++ ty ++ ")")
+    text t = T.concat [T.pack "N'", T.replace (T.pack "'") (T.pack "''") t, T.pack "'"]
+    bytes b = T.pack ("0x" ++ concatMap (\w -> (if w < 16 then ('0' :) else id) (showHex w "")) (B.unpack b))
+    double d
+      | isNaN d || isInfinite d = Nothing
+      | otherwise = Just (cast (showEFloat Nothing d "") "FLOAT")
+    decimalText n s =
+      let digits = show (abs n)
+          padded = replicate (s + 1 - length digits) '0' ++ digits
+          (i, f) = splitAt (length padded - s) padded
+      in (if n < 0 then "-" else "") ++ i ++ (if s > 0 then "." ++ f else "")
+    -- hh:mm:ss.fffffff, truncated to 100 ns as the parameters
+    time t =
+      let ticks = truncate (toRational (timeOfDayToTime t) * 10000000) :: Integer
+          (secs, frac) = ticks `divMod` 10000000
+          (mins, sec) = secs `divMod` 60
+          (h, m) = mins `divMod` 60
+      in printf "%02d:%02d:%02d.%07d" h m sec frac
 
 -- | The value of a decimal: sign (1: positive) and the absolute value in
 -- little endian, of the given length.
