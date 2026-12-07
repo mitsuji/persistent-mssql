@@ -111,13 +111,13 @@ escapeName :: Text -> Text
 escapeName n = "[" <> T.replace "]" "]]" n <> "]"
 
 -- | @OFFSET ... FETCH@, which needs an @ORDER BY@: @ORDER BY (SELECT NULL)@
--- when the query has none.
+-- when the query has none of its own ('hasOrderBy').
 limitOffset :: (Int, Int) -> Text -> Text
 limitOffset (limit, offset) sql
   | limit <= 0 && offset <= 0 = sql
   | otherwise = T.concat
       [ sql
-      , if "ORDER BY" `T.isInfixOf` T.toUpper sql then "" else " ORDER BY (SELECT NULL)"
+      , if hasOrderBy sql then "" else " ORDER BY (SELECT NULL)"
       , " OFFSET ", tshow (max 0 offset), " ROWS"
       , if limit > 0 then " FETCH NEXT " <> tshow limit <> " ROWS ONLY" else ""
       ]
