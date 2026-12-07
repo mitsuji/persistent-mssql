@@ -7,3 +7,5 @@
   inline), streamed result sets, transactions with isolation levels,
   `OUTPUT INSERTED` keys, `OFFSET ... FETCH`, `[name]` escaping;
   `withMSSQLPool`, `withMSSQLConn`, `createMSSQLPool`, `openMSSQLConn`.
+- Migration: tables, columns, defaults, computed columns, unique
+  constraints and foreign keys, read from the catalog views.

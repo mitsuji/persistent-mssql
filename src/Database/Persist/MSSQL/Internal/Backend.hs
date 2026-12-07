@@ -27,11 +27,12 @@ import System.IO.Unsafe (unsafePerformIO)
 import qualified Database.MSSQLServer.Connection as MSSQL
 import qualified Database.MSSQLServer.Query.Param as P
 import Database.Persist
-import Database.Persist.Sql
+import Database.Persist.Sql hiding (migrate)
 import Database.Persist.Sql.Util (mkInsertPlaceholders)
 import Database.Persist.SqlBackend
 import Database.Tds.Message (MetaColumnData (..), RawBytes)
 
+import Database.Persist.MSSQL.Internal.Migration (migrate)
 import Database.Persist.MSSQL.Internal.Placeholder
 import Database.Persist.MSSQL.Internal.Stream
 import Database.Persist.MSSQL.Internal.Value
@@ -75,7 +76,7 @@ connectionBackend logFunc raw = do
       , connInsertSql = insertSql
       , connStmtMap = smap
       , connClose = closeConn conn
-      , connMigrateSql = \_ _ _ -> return (Left ["persistent-mssql: migration is not supported yet"])
+      , connMigrateSql = migrate
       , connBegin = \_ miso -> begin conn miso
       , connCommit = \_ -> endTransaction conn "IF @@TRANCOUNT > 0 COMMIT TRANSACTION"
       , connRollback = \_ -> endTransaction conn "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION"

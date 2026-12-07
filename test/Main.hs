@@ -6,12 +6,13 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Test.Hspec hiding (Arg)
 
-import Database.Persist (PersistValue (..), LiteralType (..))
+import Database.Persist (PersistValue (..), LiteralType (..), SqlType (..))
 import Database.Tds.Message (TypeInfo (..))
 import Database.MSSQLServer.Query.Param (ParamValue (..))
 
 import Database.Persist.MSSQL
 import Database.Persist.MSSQL.Internal.Backend (escapeName, limitOffset, rewrite)
+import Database.Persist.MSSQL.Internal.Migration (showSqlType, catalogType, normalizeDefault)
 import Database.Persist.MSSQL.Internal.Placeholder
 import Database.Persist.MSSQL.Internal.Value
 
@@ -73,6 +74,30 @@ main = hspec $ do
       case toArg (PersistRational (1 / 3)) of
         Param (ParamValue TIFltN8 _) -> return ()
         _ -> expectationFailure "not a float"
+
+  describe "migration types" $ do
+    it "shows the types of persistent" $ do
+      showSqlType SqlString Nothing `shouldBe` "NVARCHAR(MAX)"
+      showSqlType SqlString (Just 100) `shouldBe` "NVARCHAR(100)"
+      showSqlType SqlString (Just 5000) `shouldBe` "NVARCHAR(MAX)"
+      showSqlType SqlBlob (Just 8000) `shouldBe` "VARBINARY(8000)"
+      showSqlType (SqlNumeric 32 20) Nothing `shouldBe` "DECIMAL(32,20)"
+      showSqlType SqlDayTime Nothing `shouldBe` "DATETIME2(7)"
+      showSqlType (SqlOther "datetimeoffset") Nothing `shouldBe` "DATETIMEOFFSET(7)"
+    it "reads the types of the catalog as they are shown" $ do
+      catalogType "nvarchar" (-1) 0 0 `shouldBe` "NVARCHAR(MAX)"
+      catalogType "nvarchar" 200 0 0 `shouldBe` "NVARCHAR(100)"
+      catalogType "varbinary" 8000 0 0 `shouldBe` "VARBINARY(8000)"
+      catalogType "decimal" 17 32 20 `shouldBe` "DECIMAL(32,20)"
+      catalogType "float" 8 53 0 `shouldBe` "FLOAT"
+      catalogType "datetime2" 8 27 7 `shouldBe` "DATETIME2(7)"
+      catalogType "bigint" 8 19 0 `shouldBe` "BIGINT"
+    it "compares defaults as SQL Server keeps them" $ do
+      normalizeDefault "((0))" `shouldBe` normalizeDefault "0"
+      normalizeDefault "('x y')" `shouldBe` normalizeDefault "'x y'"
+      normalizeDefault "(getdate())" `shouldBe` normalizeDefault "CURRENT_TIMESTAMP"
+      normalizeDefault "(power([a],(2)))" `shouldBe` normalizeDefault "POWER(a,2)"
+      normalizeDefault "((1))" `shouldNotBe` normalizeDefault "2"
 
   describe "decimalBytes / bytesDecimal" $
     it "round-trips" $

@@ -61,12 +61,20 @@ ODBC も HDBC も使わない。
 
 ### migration
 
-- `INFORMATION_SCHEMA.COLUMNS`、`sys.indexes`、`sys.foreign_keys` などから
-  今の表を読み、EntityDef と比べて CREATE / ALTER を作る。
-- 型: Text は `nvarchar(max)` だとインデックスも UNIQUE も作れない。
-  既定の長さを決める（persistent-mysql の `VARCHAR(n)` と同じ問題。
-  `maxlen` 属性があればそれ、なければ要検討）。
+- `sys.columns`、`sys.default_constraints`、`sys.computed_columns`、
+  `sys.key_constraints`、`sys.foreign_keys` から今の表を読み（既定の
+  スキーマ）、EntityDef と比べて CREATE / ALTER を作る（実装済み）。
+- 型: Text は `nvarchar(max)` だとインデックスも UNIQUE も作れないので、
+  主キー・UNIQUE の列で `maxlen` がなければ `NVARCHAR(450)`（決定）。
+  外部キーの列は参照先の列の長さに合わせる（長さが違うと作れない）。
 - 主キー: `BIGINT IDENTITY(1,1) PRIMARY KEY`。
+- 既定値は SQL Server が名前を付ける制約。変更は DROP CONSTRAINT と
+  ADD DEFAULT。カタログの定義は `((0))`、`(getdate())` のように書き直され
+  ているので、括弧・角括弧・空白・大小文字を無視して比べる。
+- 外部キー・UNIQUE は名前と中身で比べ、違えば作り直す（列の変更より先に
+  DROP、後に ADD）。RESTRICT は NO ACTION。
+- 未対応: インデックスや外部キーに入っている列の型の変更、既定以外の
+  スキーマ。
 
 ### esqueleto
 

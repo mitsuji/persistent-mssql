@@ -9,7 +9,7 @@ SQL Server and Azure SQL Database (TDS 7.4), TLS with certificate validation,
 TDS 8.0 strict encryption and Microsoft Entra ID tokens.
 
 **Status: work in progress** (not on Hackage yet): the `SqlBackend` (queries,
-CRUD, transactions, streaming) works; migration and upsert are not done yet.
+CRUD, transactions, streaming) and migration work; upsert is not done yet.
 See [docs/plan.md](docs/plan.md) (in Japanese).
 
 ## Usage
@@ -39,7 +39,30 @@ main = runStdoutLoggingT $ withMSSQLPool settings 10 $ \pool ->
   on the connection meanwhile (the rest of the rows are then read into
   memory).
 - `exists` / `existsBy` are rewritten to `SELECT CASE WHEN EXISTS(...)`.
-- Tables must exist: migration is not supported yet.
+
+### Migration
+
+`runMigration` creates and changes the tables in the default schema of the
+user: columns (type, nullability, defaults, computed columns), primary keys,
+unique constraints and foreign keys, read from the catalog views.
+
+- Types: `Text` is `NVARCHAR(MAX)` (`NVARCHAR(n)` with `maxlen=n`),
+  `ByteString` `VARBINARY(MAX)`, `Int` `BIGINT`, `Double` `FLOAT`, `Bool`
+  `BIT`, `Day` `DATE`, `TimeOfDay` `TIME(7)`, `UTCTime` `DATETIME2(7)`,
+  `Rational` `DECIMAL(32,20)`; `sqltype=` for others. The id is
+  `BIGINT IDENTITY(1,1)`.
+- A `Text` or `ByteString` column without `maxlen` in a primary key or a
+  unique constraint is `NVARCHAR(450)` / `VARBINARY(450)` (the columns of an
+  index are limited to 900 / 1700 bytes); a column of a foreign key gets the
+  length of the column it references.
+- `OnDeleteRestrict` / `OnUpdateRestrict` are `NO ACTION`.
+- Defaults are named by SQL Server and changed by dropping and adding the
+  default constraint. Defaults and computed columns are compared without
+  parentheses, brackets, spaces and case, as SQL Server keeps them
+  reformatted (`CURRENT_TIMESTAMP` is `getdate()`).
+- A column made `NOT NULL` with a default is filled with the default first.
+- Not handled: a change of the type of a column in an index or a foreign
+  key (drop the constraint first), schemas other than the default one.
 
 ## Build and test
 

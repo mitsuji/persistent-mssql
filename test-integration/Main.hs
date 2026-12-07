@@ -23,9 +23,9 @@
 -- otherwise the certificate is trusted).
 module Main (main) where
 
-import Control.Exception (try, throwIO, ErrorCall (..))
-import Control.Monad (forM_)
-import Control.Monad.IO.Class (liftIO)
+import Control.Exception (SomeException, try, throwIO, ErrorCall (..))
+import Control.Monad (forM_, void)
+import Control.Monad.IO.Class (MonadIO, liftIO)
 import Control.Monad.Logger (runNoLoggingT)
 import Control.Monad.Reader (ReaderT)
 import qualified Data.ByteString as B
@@ -50,7 +50,7 @@ import Database.MSSQLServer.Query (SqlError)
 
 import Database.Persist.MSSQL
 
-share [mkPersist sqlSettings] [persistLowerCase|
+share [mkPersist sqlSettings, mkMigrate "migrateAll"] [persistLowerCase|
 Person sql=pm_person
   name Text
   age Int Maybe
@@ -83,16 +83,75 @@ Counter sql=pm_num
   deriving Show Eq
 |]
 
-ddl :: [Text]
-ddl =
-  [ "DROP TABLE IF EXISTS pm_blog_post", "DROP TABLE IF EXISTS pm_person"
-  , "DROP TABLE IF EXISTS pm_typed", "DROP TABLE IF EXISTS pm_pair", "DROP TABLE IF EXISTS pm_num"
-  , "CREATE TABLE pm_person (id BIGINT IDENTITY(1,1) PRIMARY KEY, name NVARCHAR(100) NOT NULL, age BIGINT NULL, photo VARBINARY(MAX) NULL, CONSTRAINT unique_name UNIQUE (name))"
-  , "CREATE TABLE pm_blog_post (id BIGINT IDENTITY(1,1) PRIMARY KEY, title NVARCHAR(MAX) NOT NULL, author_id BIGINT NOT NULL REFERENCES pm_person (id))"
-  , "CREATE TABLE pm_typed (id BIGINT IDENTITY(1,1) PRIMARY KEY, i BIGINT NOT NULL, d FLOAT NOT NULL, r DECIMAL(32,20) NOT NULL, b BIT NOT NULL, day DATE NOT NULL, tod TIME(7) NOT NULL, utc DATETIME2(7) NOT NULL, t NVARCHAR(MAX) NOT NULL, bs VARBINARY(MAX) NOT NULL)"
-  , "CREATE TABLE pm_pair (a BIGINT NOT NULL, b NVARCHAR(50) NOT NULL, v NVARCHAR(50) NOT NULL, PRIMARY KEY (a, b))"
-  , "CREATE TABLE pm_num (id BIGINT IDENTITY(1,1) PRIMARY KEY, n BIGINT NOT NULL)"
+-- | The tables of the tests (children first).
+tables :: [Text]
+tables =
+  [ "pm_blog_post", "pm_person", "pm_typed", "pm_pair", "pm_num"
+  , "pm_mig_b", "pm_mig_a", "pm_mig_child", "pm_mig_parent"
   ]
+
+dropTables :: MonadIO m => ReaderT SqlBackend m ()
+dropTables = mapM_ (\t -> rawExecute ("DROP TABLE IF EXISTS " <> t) []) tables
+
+share [mkPersist sqlSettings, mkMigrate "migrateV1"] [persistLowerCase|
+MigA sql=pm_mig_a
+  name Text maxlen=50
+  old Int
+  nullToNot Int Maybe
+  deriving Show Eq
+MigB sql=pm_mig_b
+  x Int
+  deriving Show Eq
+|]
+
+share [mkPersist sqlSettings, mkMigrate "migrateV2"] [persistLowerCase|
+MigA2 sql=pm_mig_a
+  name Text maxlen=100
+  nullToNot Int default=7
+  added Text Maybe
+  addedDef Int default=3
+  flag Bool default=1
+  label Text default='xy'
+  created UTCTime default=CURRENT_TIMESTAMP
+  squared Int Maybe generated=POWER(null_to_not,2)
+  UniqueMigName name
+  deriving Show Eq
+MigB2 sql=pm_mig_b
+  x Int
+  a MigA2Id Maybe OnDeleteSetNull
+  deriving Show Eq
+|]
+
+share [mkPersist sqlSettings, mkMigrate "migrateV3"] [persistLowerCase|
+MigA3 sql=pm_mig_a
+  name Text maxlen=100
+  nullToNot Int default=8
+  added Text Maybe
+  addedDef Int
+  flag Int default=0
+  label Text default='xy'
+  created UTCTime default=CURRENT_TIMESTAMP
+  squared Int Maybe generated=POWER(null_to_not,3)
+  deriving Show Eq
+MigB3 sql=pm_mig_b
+  x Int
+  a MigA3Id Maybe
+  deriving Show Eq
+|]
+
+share [mkPersist sqlSettings, mkMigrate "migrateRefs"] [persistLowerCase|
+MigParent sql=pm_mig_parent
+  code Text
+  sub Int
+  name Text
+  Primary code sub
+  deriving Show Eq
+MigChild sql=pm_mig_child
+  code Text
+  sub Int
+  Foreign MigParent OnDeleteCascade fk_mig_parent code sub
+  deriving Show Eq
+|]
 
 main :: IO ()
 main = do
@@ -114,7 +173,7 @@ main = do
             , csTrustServerCertificate = isNothing caFile
             }
       pool <- runNoLoggingT (createMSSQLPool settings 4)
-      flip runSqlPool pool $ mapM_ (\s -> rawExecute s []) ddl
+      void $ flip runSqlPool pool $ dropTables >> runMigrationQuiet migrateAll
       hspec (spec settings pool)
       destroyAllResources pool
 
@@ -307,3 +366,78 @@ spec settings pool = do
           runSqlConn level conn `shouldReturn` 2
           runSqlConnWithIsolation level conn ReadUncommitted `shouldReturn` 1
           runSqlConn level conn `shouldReturn` 2
+
+    describe "migration" $ do
+      let columnType :: Text -> Text -> DB [(Single Text, Single Int, Single Bool)]
+          columnType t c = rawSql "SELECT ty.name, CAST(col.max_length AS INT), col.is_nullable FROM sys.columns col JOIN sys.types ty ON ty.user_type_id = col.user_type_id WHERE col.object_id = OBJECT_ID(?) AND col.name = ?" [PersistText t, PersistText c]
+      it "made the tables of the tests, and has nothing more to do" $ db $ do
+        getMigration migrateAll >>= liftIO . (`shouldBe` [])
+        -- a Text in a unique constraint or a primary key has a length
+        columnType "pm_person" "name" >>= liftIO . (`shouldBe` [(Single "nvarchar", Single 900, Single False)])
+        columnType "pm_pair" "b" >>= liftIO . (`shouldBe` [(Single "nvarchar", Single 900, Single False)])
+        columnType "pm_typed" "t" >>= liftIO . (`shouldBe` [(Single "nvarchar", Single (-1), Single False)])
+      it "changes a table" $ do
+        db $ do
+          rawExecute "DROP TABLE IF EXISTS pm_mig_b" []
+          rawExecute "DROP TABLE IF EXISTS pm_mig_a" []
+          void $ runMigrationQuiet migrateV1
+        db $ do
+          getMigration migrateV1 >>= liftIO . (`shouldBe` [])
+          insert_ (MigA "a" 1 Nothing)
+          insert_ (MigB 1)
+        -- the column "old" is dropped: not without runMigrationUnsafe
+        r <- try $ db $ runMigrationQuiet migrateV2
+        either (\(_ :: SomeException) -> True) (const False) r `shouldBe` True
+        void $ db $ runMigrationUnsafeQuiet migrateV2
+        db $ do
+          getMigration migrateV2 >>= liftIO . (`shouldBe` [])
+          columnType "pm_mig_a" "name" >>= liftIO . (`shouldBe` [(Single "nvarchar", Single 200, Single False)])
+          columnType "pm_mig_a" "null_to_not" >>= liftIO . (`shouldBe` [(Single "bigint", Single 8, Single False)])
+          columnType "pm_mig_a" "old" >>= liftIO . (`shouldBe` [])
+          [Entity k a] <- selectList [] []
+          liftIO $ (migA2Name a, migA2NullToNot a, migA2Added a, migA2AddedDef a, migA2Flag a, migA2Label a, migA2Squared a)
+            `shouldBe` ("a", 7, Nothing, 3, True, "xy", Just 49)
+          -- the generated column, and the defaults
+          k2 <- insert (MigA2 "b" 5 (Just "z") 0 False "" (UTCTime (fromGregorian 2026 1 1) 0) Nothing)
+          get k2 >>= liftIO . (`shouldBe` Just (Just 25)) . fmap migA2Squared
+          -- the foreign key, with ON DELETE SET NULL
+          b <- insert (MigB2 2 (Just k))
+          delete k
+          get b >>= liftIO . (`shouldBe` Just (MigB2 2 Nothing))
+          -- the unique constraint
+          insertUnique (MigA2 "b" 1 Nothing 0 False "" (UTCTime (fromGregorian 2026 1 1) 0) Nothing)
+            >>= liftIO . (`shouldBe` Nothing)
+      it "changes defaults, types and constraints" $ do
+        db $ do
+          rawExecute "DROP TABLE IF EXISTS pm_mig_b" []
+          rawExecute "DROP TABLE IF EXISTS pm_mig_a" []
+          void $ runMigrationQuiet migrateV2
+        db $ do
+          getMigration migrateV2 >>= liftIO . (`shouldBe` [])
+          a <- insert (MigA2 "a" 1 Nothing 0 False "" (UTCTime (fromGregorian 2026 1 1) 0) Nothing)
+          insert_ (MigB2 1 (Just a))
+        void $ db $ runMigrationUnsafeQuiet migrateV3
+        db $ do
+          getMigration migrateV3 >>= liftIO . (`shouldBe` [])
+          defs <- rawSql "SELECT col.name, dc.definition FROM sys.default_constraints dc JOIN sys.columns col ON col.object_id = dc.parent_object_id AND col.column_id = dc.parent_column_id WHERE dc.parent_object_id = OBJECT_ID('pm_mig_a') ORDER BY col.name" []
+          liftIO $ map (\(Single c, Single d) -> (c, d)) defs `shouldBe`
+            ([("created", "(getdate())"), ("flag", "((0))"), ("label", "('xy')"), ("null_to_not", "((8))")] :: [(Text, Text)])
+          columnType "pm_mig_a" "flag" >>= liftIO . (`shouldBe` [(Single "bigint", Single 8, Single False)])
+          uqs <- rawSql "SELECT name FROM sys.key_constraints WHERE type = 'UQ' AND parent_object_id = OBJECT_ID('pm_mig_a')" []
+          liftIO $ (uqs :: [Single Text]) `shouldBe` []
+          fks <- rawSql "SELECT delete_referential_action_desc FROM sys.foreign_keys WHERE parent_object_id = OBJECT_ID('pm_mig_b')" []
+          liftIO $ fks `shouldBe` [Single ("NO_ACTION" :: Text)]
+          k <- insert (MigA3 "c" 2 Nothing 0 1 "" (UTCTime (fromGregorian 2026 1 1) 0) Nothing)
+          get k >>= liftIO . (`shouldBe` Just (Just 8)) . fmap migA3Squared
+      it "makes composite keys and foreign keys" $ do
+       db $ do
+        rawExecute "DROP TABLE IF EXISTS pm_mig_child" []
+        rawExecute "DROP TABLE IF EXISTS pm_mig_parent" []
+        void $ runMigrationQuiet migrateRefs
+       db $ do
+        getMigration migrateRefs >>= liftIO . (`shouldBe` [])
+        p <- insert (MigParent "c" 1 "parent")
+        insert_ (MigChild "c" 1)
+        count ([] :: [Filter MigChild]) >>= liftIO . (`shouldBe` 1)
+        delete p
+        count ([] :: [Filter MigChild]) >>= liftIO . (`shouldBe` 0)

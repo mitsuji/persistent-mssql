@@ -34,6 +34,7 @@ library
   hs-source-dirs:   src
   exposed-modules:  Database.Persist.MSSQL
                     Database.Persist.MSSQL.Internal.Backend
+                    Database.Persist.MSSQL.Internal.Migration
                     Database.Persist.MSSQL.Internal.Placeholder
                     Database.Persist.MSSQL.Internal.Value
   other-modules:    Database.Persist.MSSQL.Internal.CodePage
