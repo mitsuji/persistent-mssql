@@ -52,10 +52,12 @@ ODBC も HDBC も使わない。
   Day: date、TimeOfDay: time、UTCTime: datetime2（UTC）。
 - 結果: TDS の型から PersistValue へ。varchar はコードページ
   （HDBC-mssql の CodePage と同じ）。
-- 要検討: NULL のパラメータの型。nvarchar の NULL は varbinary の列に
-  暗黙変換できない（HDBC-mssql で判明）。`Maybe ByteString` の列への
-  insert / update が失敗する。insert は EntityDef から列の型がわかるので
-  CAST できるが、update はできない。sql_variant の NULL などを試す。
+- NULL: パラメータにせず SQL の `NULL` を `?` の位置に埋める（決定）。
+  NULL のパラメータはどの型でもどこかの列型に暗黙変換できない
+  （nvarchar → varbinary 不可、varbinary → date 等不可、int → date 等不可、
+  sql_variant は全滅）。Unescaped なリテラルも同様に埋め込む。
+- `SELECT EXISTS(...)`（exists / existsBy）は SQL Server にないので
+  prepare で `SELECT CASE WHEN EXISTS(...) THEN 1 ELSE 0 END` に書き換える。
 
 ### migration
 
