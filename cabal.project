@@ -1,0 +1,9 @@
+packages: .
+
+-- When mssql-simple / ms-tds are checked out next to this repository
+-- (../mssql-simple, ../ms-tds), build against them instead of the releases
+-- on Hackage. Their versions must be in the ranges of persistent-mssql.cabal,
+-- or the build fails.
+optional-packages: ../mssql-simple/ ../ms-tds/
+
+tests: True

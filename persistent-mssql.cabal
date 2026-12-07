@@ -1,0 +1,66 @@
+cabal-version:       2.4
+name:                persistent-mssql
+version:             0.1.0.0
+synopsis:            Microsoft SQL Server backend for persistent (pure Haskell, no ODBC)
+description:
+  A backend of persistent for Microsoft SQL Server and Azure SQL Database,
+  built on mssql-simple and ms-tds (the TDS protocol in Haskell): no ODBC
+  driver or C library is needed. TLS, certificate validation, TDS 8.0 strict
+  encryption and Microsoft Entra ID tokens come from mssql-simple.
+  .
+  Please see the README on GitHub at <https://github.com/mitsuji/persistent-mssql#readme>
+category:            Database
+homepage:            https://github.com/mitsuji/persistent-mssql#readme
+bug-reports:         https://github.com/mitsuji/persistent-mssql/issues
+license:             BSD-3-Clause
+license-file:        LICENSE
+author:              Takamasa Mitsuji
+maintainer:          tkms@mitsuji.org
+copyright:           2026 Takamasa Mitsuji
+build-type:          Simple
+extra-doc-files:     README.md
+                     ChangeLog.md
+tested-with:         GHC == 9.2.8, GHC == 9.4.8, GHC == 9.6.7, GHC == 9.8.4, GHC == 9.10.3, GHC == 9.12.2, GHC == 9.14.2
+
+source-repository head
+  type:     git
+  location: https://github.com/mitsuji/persistent-mssql
+
+common warnings
+  ghc-options:      -Wall
+
+library
+  import:           warnings
+  hs-source-dirs:   src
+  exposed-modules:  Database.Persist.MSSQL
+  default-language: Haskell2010
+  build-depends:    base           >= 4.16 && < 5
+                  , persistent     >= 2.14 && < 2.19
+                  , mssql-simple   >= 0.7.2 && < 0.8
+                  , ms-tds         >= 0.5  && < 0.6
+                  , text           >= 1.2  && < 2.2
+
+test-suite persistent-mssql-test
+  import:           warnings
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test
+  main-is:          Main.hs
+  default-language: Haskell2010
+  build-depends:    base
+                  , persistent-mssql
+                  , text
+                  , hspec        >= 2.7  && < 2.12
+
+-- Needs a SQL Server: MSSQL_HOST, MSSQL_PORT, MSSQL_USER, MSSQL_PASSWORD,
+-- MSSQL_DATABASE, MSSQL_CA_FILE (skipped when MSSQL_HOST is not set)
+test-suite persistent-mssql-integration
+  import:           warnings
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test-integration
+  main-is:          Main.hs
+  default-language: Haskell2010
+  build-depends:    base
+                  , persistent-mssql
+                  , mssql-simple
+                  , hspec        >= 2.7  && < 2.12
+  ghc-options:      -threaded -rtsopts -with-rtsopts=-N
