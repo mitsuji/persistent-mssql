@@ -19,7 +19,7 @@ ODBC も HDBC も使わない。
 - persistent >= 2.14（`MkSqlBackendArgs` の形）、mssql-simple >= 0.7.2
   （raw results、ストリーミング）。
 - SQL Server 2012 以降（`OFFSET ... FETCH`）、Azure SQL Database。
-- GHC 9.2 - 9.14。
+- GHC 9.2 - 9.12（9.14 は persistent 2.18.1.0 が template-haskell 2.24 を許さないので、persistent の対応待ち）。
 
 ## 設計
 
