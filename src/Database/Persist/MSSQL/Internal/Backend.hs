@@ -35,6 +35,7 @@ import Database.Tds.Message (MetaColumnData (..), RawBytes)
 import Database.Persist.MSSQL.Internal.Migration (migrate)
 import Database.Persist.MSSQL.Internal.Placeholder
 import Database.Persist.MSSQL.Internal.Stream
+import Database.Persist.MSSQL.Internal.Upsert
 import Database.Persist.MSSQL.Internal.Value
 
 
@@ -70,6 +71,9 @@ connectionBackend logFunc raw = do
   smap <- newIORef Map.empty
   return $
     setConnMaxParams maxParams $
+    setConnUpsertSql upsertSql $
+    setConnPutManySql putManySql $
+    setConnRepsertManySql repsertManySql $
     modifyConnVault (Vault.insert rawConnectionKey raw) $
     mkSqlBackend MkSqlBackendArgs
       { connPrepare = prepare' conn
@@ -168,9 +172,11 @@ prepare' c sql = return Statement
 
 -- | The SQL of persistent that SQL Server does not take: @SELECT EXISTS(...)@
 -- (of 'exists' and 'existsBy') becomes @SELECT CASE WHEN EXISTS(...) THEN
--- ... END@.
+-- ... END@; an insert with the key in an @IDENTITY@ column needs
+-- @IDENTITY_INSERT@ ('rewriteInsert').
 rewrite :: Text -> Text
 rewrite sql
+  | Just s <- rewriteInsert sql = s
   | Just inner <- T.stripPrefix "SELECT EXISTS(" sql
   , ")" `T.isSuffixOf` inner
   = "SELECT CASE WHEN EXISTS(" <> inner <> " THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END"

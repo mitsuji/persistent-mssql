@@ -9,7 +9,10 @@ SQL Server and Azure SQL Database (TDS 7.4), TLS with certificate validation,
 TDS 8.0 strict encryption and Microsoft Entra ID tokens.
 
 **Status: work in progress** (not on Hackage yet): the `SqlBackend` (queries,
-CRUD, transactions, streaming) and migration work; upsert is not done yet.
+CRUD, transactions, streaming), migration and upsert work, and pass the tests
+of [persistent-test](https://hackage.haskell.org/package/persistent-test)
+(the tests of the backends of persistent; see below for the few that do not
+apply to SQL Server).
 See [docs/plan.md](docs/plan.md) (in Japanese).
 
 ## Usage
@@ -39,6 +42,10 @@ main = runStdoutLoggingT $ withMSSQLPool settings 10 $ \pool ->
   on the connection meanwhile (the rest of the rows are then read into
   memory).
 - `exists` / `existsBy` are rewritten to `SELECT CASE WHEN EXISTS(...)`.
+- `upsert` / `upsertBy` are one `MERGE` statement; so are `putMany` and
+  `repsertMany` (one statement for all the records: at most 2100 values).
+- `insertKey`, `repsert` and the like put a value in the `IDENTITY` column:
+  they run with `SET IDENTITY_INSERT ... ON`.
 
 ### Migration
 
@@ -55,7 +62,13 @@ unique constraints and foreign keys, read from the catalog views.
   unique constraint is `NVARCHAR(450)` / `VARBINARY(450)` (the columns of an
   index are limited to 900 / 1700 bytes); a column of a foreign key gets the
   length of the column it references.
-- `OnDeleteRestrict` / `OnUpdateRestrict` are `NO ACTION`.
+- `OnDeleteRestrict` / `OnUpdateRestrict` are `NO ACTION`. SQL Server has
+  no cascading (`CASCADE`, `SET NULL`, ...) foreign key of a table to itself
+  ("may cause cycles or multiple cascade paths").
+- A unique key with a nullable column is a unique index filtered on the
+  non-NULL values (`CREATE UNIQUE INDEX ... WHERE [c] IS NOT NULL`): a unique
+  constraint of SQL Server allows one row with NULL, not many as in SQL.
+- A `SafeToRemove` field is dropped.
 - Defaults are named by SQL Server and changed by dropping and adding the
   default constraint. Defaults and computed columns are compared without
   parentheses, brackets, spaces and case, as SQL Server keeps them
@@ -82,6 +95,16 @@ Set `MSSQL_CA_FILE` to validate the server certificate
 (`scripts/mssql-test-cert.sh` installs one from a throw-away CA); otherwise the
 certificate is trusted. To build against local checkouts of mssql-simple /
 ms-tds, put them next to this repository (`../mssql-simple`, `../ms-tds`).
+
+## The tests of persistent-test
+
+`persistent-mssql-persistent-test` runs the tests of persistent-test against
+a SQL Server, as `persistent-mssql-integration` (set `MSSQL_HOST`; it needs
+persistent >= 2.16: `-f -persistent-test` turns it off). Skipped:
+
+- the raw SQL with `LIMIT` (T-SQL has `TOP` and `OFFSET ... FETCH`);
+- the truncation of a value longer than `maxlen` (an error in SQL Server);
+- the cascading foreign keys of a table to itself.
 
 ## License
 

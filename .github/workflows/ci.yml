@@ -100,7 +100,7 @@ jobs:
           restore-keys: cabal-${{ runner.os }}-9.6.7-
 
       - name: Build
-        run: cabal build persistent-mssql-integration
+        run: cabal build persistent-mssql-integration persistent-mssql-persistent-test
 
       - name: Wait for SQL Server
         run: |
@@ -117,3 +117,6 @@ jobs:
 
       - name: Integration tests
         run: cabal test persistent-mssql-integration --test-show-details=direct
+
+      - name: The tests of persistent-test
+        run: cabal test persistent-mssql-persistent-test --test-show-details=direct

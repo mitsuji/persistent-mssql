@@ -367,6 +367,39 @@ spec settings pool = do
           runSqlConnWithIsolation level conn ReadUncommitted `shouldReturn` 1
           runSqlConn level conn `shouldReturn` 2
 
+    describe "upsert" $ do
+      it "inserts or updates by a unique key" $ db $ do
+        Entity k p <- upsert (Person "frank" (Just 1) Nothing) [PersonAge +=. Just 10]
+        liftIO $ p `shouldBe` Person "frank" (Just 1) Nothing
+        Entity k' p' <- upsert (Person "frank" (Just 1) Nothing) [PersonAge +=. Just 10, PersonPhoto =. Just "x"]
+        liftIO $ (k', p') `shouldBe` (k, Person "frank" (Just 11) (Just "x"))
+        Entity _ p'' <- upsertBy (UniqueName "frank") (Person "frank" Nothing Nothing) [PersonPhoto =. Nothing]
+        liftIO $ p'' `shouldBe` Person "frank" (Just 11) Nothing
+        count ([] :: [Filter Person]) >>= liftIO . (`shouldBe` 1)
+      it "puts many" $ db $ do
+        insert_ (Person "g1" (Just 1) Nothing)
+        putMany [Person "g1" (Just 2) (Just "a"), Person "g2" Nothing Nothing, Person "g3" (Just 3) Nothing]
+        selectList [] [Asc PersonName] >>= liftIO . (`shouldBe`
+          [Person "g1" (Just 2) (Just "a"), Person "g2" Nothing Nothing, Person "g3" (Just 3) Nothing]) . map entityVal
+      it "inserts with a key and repserts" $ do
+        let k = toSqlKey 1000 :: Key Counter
+        db $ do
+          insertKey k (Counter 1)
+          get k >>= liftIO . (`shouldBe` Just (Counter 1))
+          repsert k (Counter 2)
+          repsert (toSqlKey 1001) (Counter 3)
+          repsertMany [(k, Counter 4), (toSqlKey 1002, Counter 5)]
+          selectList [] [Asc CounterId] >>= liftIO . (`shouldBe` [(1000, 4), (1001, 3), (1002, 5)])
+            . map (\(Entity i c) -> (fromSqlKey i, counterN c))
+          -- the IDENTITY_INSERT is off again
+          k' <- insert (Counter 6)
+          liftIO $ fromSqlKey k' > 1002 `shouldBe` True
+        -- also after an error
+        r <- try $ db $ insertKey k (Counter 7)
+        either (\(_ :: SqlError) -> True) (const False) r `shouldBe` True
+        db $ insert_ (Counter 8)
+        db (count ([] :: [Filter Counter])) `shouldReturn` 5
+
     describe "migration" $ do
       let columnType :: Text -> Text -> DB [(Single Text, Single Int, Single Bool)]
           columnType t c = rawSql "SELECT ty.name, CAST(col.max_length AS INT), col.is_nullable FROM sys.columns col JOIN sys.types ty ON ty.user_type_id = col.user_type_id WHERE col.object_id = OBJECT_ID(?) AND col.name = ?" [PersistText t, PersistText c]

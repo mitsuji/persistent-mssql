@@ -26,7 +26,7 @@ import Data.Maybe (isNothing)
 import Data.Text (Text)
 import qualified Data.Text as T
 
-import Database.Persist.Sql hiding (migrate)
+import Database.Persist.Sql hiding (migrate, Unique)
 
 -- | The length of a @Text@ (@nvarchar@) or @ByteString@ (@varbinary@)
 -- column without @maxlen@ in a primary key or a unique constraint: the
@@ -59,7 +59,7 @@ data DbColumn = DbColumn
 migrate :: [EntityDef] -> (Text -> IO Statement) -> EntityDef -> IO (Either [Text] [(Bool, Text)])
 migrate allDefs getter ent = do
   let (cols0, udefs, fdefs) = mkColumns allDefs ent emptyBackendSpecificOverrides
-      uniques = [ (uniqueDBName u, map snd (NEL.toList (uniqueFields u))) | u <- udefs ]
+      uniqueCols = [ (uniqueDBName u, map snd (NEL.toList (uniqueFields u))) | u <- udefs ]
       table = getEntityDBName ent
       idName = fieldDB <$> getEntityIdField ent
   case foreignKeys allDefs ent cols0 fdefs of
@@ -69,16 +69,21 @@ migrate allDefs getter ent = do
           -- foreign key, the length of the column it references
           cols = [ if isNothing (cMaxLen c) && limited (cSqlType c)
                      then c { cMaxLen = keyLength allDefs ent fks (cName c) } else c
-                 | c <- cols0 ]
+                 | c <- cols0, not (safeToRemove ent (cName c)) ]
           limited t = t == SqlString || t == SqlBlob
+          -- a unique key with a nullable column is a filtered unique index
+          -- (a unique constraint takes NULL as a value: one row with NULL)
+          uniques = [ Unique n fs (any nullable fs) | (n, fs) <- uniqueCols ]
+          nullable f = any (\c -> cName c == f && cNull c) cols
       old <- readColumns getter table
       case old of
         [] -> return $ Right $
-          (False, createTable ent cols uniques) : map ((,) False . addForeignKey table) fks
+          (False, createTable ent cols [ u | u <- uniques, not (uFiltered u) ])
+            : map ((,) False) ([ addUnique table cols u | u <- uniques, uFiltered u ] ++ map (addForeignKey table) fks)
         _ -> do
           oldUniques <- readUniques getter table
           oldFks <- readForeignKeys getter table
-          return $ Right $ alterTable table idName cols old uniques oldUniques fks oldFks
+          return $ Right $ alterTable ent idName cols old uniques oldUniques fks oldFks
 
 -- | The length of a @Text@ or @ByteString@ column without @maxlen@ that is
 -- in a key: that of the column it references (a column of a foreign key
@@ -135,8 +140,40 @@ foreignKeys allDefs ent cols fdefs = do
       Just d -> Right (map fieldDB (NEL.toList (getEntityKeyFields d)))
     action = maybe Restrict noAction
 
+-- | A unique key: a unique constraint, or a unique index filtered on its
+-- nullable columns (@WHERE [c] IS NOT NULL@).
+data Unique = Unique
+  { uName :: !ConstraintNameDB
+  , uColumns :: ![FieldNameDB]
+  , uFiltered :: !Bool
+  } deriving (Show)
+
+-- | The same key (the order of the columns aside).
+sameUnique :: Unique -> Unique -> Bool
+sameUnique a b = uName a == uName b && sort (uColumns a) == sort (uColumns b) && uFiltered a == uFiltered b
+
+-- | A field that the migration drops (@SafeToRemove@).
+safeToRemove :: EntityDef -> FieldNameDB -> Bool
+safeToRemove ent name =
+  any (\f -> fieldDB f == name && FieldAttrSafeToRemove `elem` fieldAttrs f) (getEntityFieldsDatabase ent)
+
+addUnique :: EntityNameDB -> [Column] -> Unique -> Text
+addUnique table cols u
+  | uFiltered u = T.concat
+      [ "CREATE UNIQUE INDEX ", escapeC (uName u), " ON ", escapeE table
+      , " (", T.intercalate ", " (map escapeF (uColumns u)), ") WHERE "
+      , T.intercalate " AND " [ escapeF (cName c) <> " IS NOT NULL" | c <- cols, cName c `elem` uColumns u, cNull c ]
+      ]
+  | otherwise = "ALTER TABLE " <> escapeE table <> " ADD CONSTRAINT " <> escapeC (uName u)
+      <> " UNIQUE (" <> T.intercalate ", " (map escapeF (uColumns u)) <> ")"
+
+dropUnique :: EntityNameDB -> Unique -> Text
+dropUnique table u
+  | uFiltered u = "DROP INDEX " <> escapeC (uName u) <> " ON " <> escapeE table
+  | otherwise = dropConstraint table (unConstraintNameDB (uName u))
+
 -- | @CREATE TABLE@, with the primary key and the unique constraints.
-createTable :: EntityDef -> [Column] -> [(ConstraintNameDB, [FieldNameDB])] -> Text
+createTable :: EntityDef -> [Column] -> [Unique] -> Text
 createTable ent cols uniques = T.concat
   -- "CREATe": persistent runs these first (Database.Persist.Sql.Migration)
   [ "CREATe TABLE ", escapeE (getEntityDBName ent), " ("
@@ -153,7 +190,7 @@ createTable ent cols uniques = T.concat
       EntityIdNaturalKey cdef ->
         ["PRIMARY KEY (" <> T.intercalate ", " (map (escapeF . fieldDB) (NEL.toList (compositeFields cdef))) <> ")"]
       EntityIdField _ -> []
-    uniqueSql (name, fs) = "CONSTRAINT " <> escapeC name <> " UNIQUE (" <> T.intercalate ", " (map escapeF fs) <> ")"
+    uniqueSql u = "CONSTRAINT " <> escapeC (uName u) <> " UNIQUE (" <> T.intercalate ", " (map escapeF (uColumns u)) <> ")"
 
 -- | The id column: @IDENTITY@ when it is a @BIGINT@ without a default.
 idColumnSql :: Column -> Text
@@ -214,25 +251,21 @@ dropConstraint table name = "ALTER TABLE " <> escapeE table <> " DROP CONSTRAINT
 -- | The statements that change a table: first the constraints to drop,
 -- then the columns, then the constraints to add.
 alterTable
-  :: EntityNameDB -> Maybe FieldNameDB
+  :: EntityDef -> Maybe FieldNameDB
   -> [Column] -> [DbColumn]
-  -> [(ConstraintNameDB, [FieldNameDB])] -> [(ConstraintNameDB, [FieldNameDB])]
+  -> [Unique] -> [Unique]
   -> [ForeignKey] -> [ForeignKey]
   -> [(Bool, Text)]
-alterTable table idName cols old uniques oldUniques fks oldFks =
+alterTable ent idName cols old uniques oldUniques fks oldFks =
   map safe (fkDrops ++ uniqueDrops) ++ columnChanges ++ map safe (uniqueAdds ++ fkAdds)
   where
     safe s = (False, s)
     -- constraints: dropped when they are gone or changed
     fkDrops = [ dropConstraint table (unConstraintNameDB (fkName f)) | f <- oldFks, f `notElem` fks ]
     fkAdds = [ addForeignKey table f | f <- fks, f `notElem` oldFks ]
-    uniqueSet = [ (n, sort fs) | (n, fs) <- uniques ]
-    oldUniqueSet = [ (n, sort fs) | (n, fs) <- oldUniques ]
-    uniqueDrops = [ dropConstraint table (unConstraintNameDB n) | u@(n, _) <- oldUniqueSet, u `notElem` uniqueSet ]
-    uniqueAdds =
-      [ "ALTER TABLE " <> escapeE table <> " ADD CONSTRAINT " <> escapeC n
-          <> " UNIQUE (" <> T.intercalate ", " (map escapeF fs) <> ")"
-      | (n, fs) <- uniques, (n, sort fs) `notElem` oldUniqueSet ]
+    table = getEntityDBName ent
+    uniqueDrops = [ dropUnique table u | u <- oldUniques, not (any (sameUnique u) uniques) ]
+    uniqueAdds = [ addUnique table cols u | u <- uniques, not (any (sameUnique u) oldUniques) ]
 
     columnChanges =
       concat [ changeColumn c (find ((== cName c) . dcName) old) | c <- cols, Just (cName c) /= idName ]
@@ -244,7 +277,7 @@ alterTable table idName cols old uniques oldUniques fks oldFks =
     addDefault c d = "ALTER TABLE " <> escapeE table <> " ADD DEFAULT " <> d <> " FOR " <> escapeF (cName c)
     dropDefault d = maybe [] (\(n, _) -> [safe (dropConstraint table n)]) (dcDefault d)
     dropColumn d = dropDefault d ++
-      [(True, "ALTER TABLE " <> escapeE table <> " DROP COLUMN " <> escapeF (dcName d))]
+      [(not (safeToRemove ent (dcName d)), "ALTER TABLE " <> escapeE table <> " DROP COLUMN " <> escapeF (dcName d))]
 
     changeColumn c Nothing = [safe (add c)]
     changeColumn c (Just d)
@@ -371,17 +404,22 @@ readColumns getter table = do
       PersistText t -> Just t
       _ -> Nothing
 
-readUniques :: (Text -> IO Statement) -> EntityNameDB -> IO [(ConstraintNameDB, [FieldNameDB])]
+-- | The unique constraints and the other unique indexes (but the primary
+-- key).
+readUniques :: (Text -> IO Statement) -> EntityNameDB -> IO [Unique]
 readUniques getter table = do
   rows <- query getter (T.concat
-    [ "SELECT kc.name, c.name"
-    , " FROM sys.key_constraints kc"
-    , " JOIN sys.index_columns ic ON ic.object_id = kc.parent_object_id AND ic.index_id = kc.unique_index_id"
+    [ "SELECT i.name, c.name, i.is_unique_constraint"
+    , " FROM sys.indexes i"
+    , " JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id"
     , " JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id"
-    , " WHERE kc.type = 'UQ' AND kc.parent_object_id = ", objectId
-    , " ORDER BY kc.name, ic.key_ordinal"
+    , " WHERE i.is_unique = 1 AND i.is_primary_key = 0 AND ic.is_included_column = 0"
+    , " AND i.object_id = ", objectId
+    , " ORDER BY i.name, ic.key_ordinal"
     ]) [PersistText (unEntityNameDB table)]
-  return $ group [ (ConstraintNameDB k, FieldNameDB c) | [PersistText k, PersistText c] <- rows ]
+  return
+    [ Unique (ConstraintNameDB k) (map fst cs) (not constraint)
+    | (k, cs@((_, constraint) : _)) <- group [ (k, (FieldNameDB c, b)) | [PersistText k, PersistText c, PersistBool b] <- rows ] ]
 
 readForeignKeys :: (Text -> IO Statement) -> EntityNameDB -> IO [ForeignKey]
 readForeignKeys getter table = do

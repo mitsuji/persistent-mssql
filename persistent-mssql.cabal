@@ -26,6 +26,11 @@ source-repository head
   type:     git
   location: https://github.com/mitsuji/persistent-mssql
 
+flag persistent-test
+  description: Build the tests of persistent-test (needs persistent >= 2.16)
+  default:     True
+  manual:      True
+
 common warnings
   ghc-options:      -Wall
 
@@ -36,6 +41,7 @@ library
                     Database.Persist.MSSQL.Internal.Backend
                     Database.Persist.MSSQL.Internal.Migration
                     Database.Persist.MSSQL.Internal.Placeholder
+                    Database.Persist.MSSQL.Internal.Upsert
                     Database.Persist.MSSQL.Internal.Value
   other-modules:    Database.Persist.MSSQL.Internal.CodePage
                     Database.Persist.MSSQL.Internal.Stream
@@ -94,3 +100,37 @@ test-suite persistent-mssql-integration
                   , time
                   , hspec        >= 2.7  && < 2.12
   ghc-options:      -threaded -rtsopts -with-rtsopts=-N
+
+-- The tests of persistent-test, for all the backends of persistent. Needs a
+-- SQL Server, as persistent-mssql-integration (skipped when MSSQL_HOST is
+-- not set).
+test-suite persistent-mssql-persistent-test
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test-persistent
+  main-is:          main.hs
+  other-modules:    MyInit
+  default-language: Haskell2010
+  ghc-options:      -threaded -rtsopts -with-rtsopts=-N
+  if !flag(persistent-test)
+    buildable: False
+  build-depends:    base
+                  , persistent-mssql
+                  , persistent       >= 2.16
+                  , persistent-test  >= 2.13.1 && < 2.14
+                  , persistent-qq
+                  , aeson
+                  , bytestring
+                  , containers
+                  , fast-logger
+                  , hspec
+                  , http-api-data
+                  , HUnit
+                  , monad-logger
+                  , path-pieces
+                  , QuickCheck
+                  , quickcheck-instances
+                  , resourcet
+                  , text
+                  , time
+                  , transformers
+                  , unliftio-core

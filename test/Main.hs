@@ -14,6 +14,7 @@ import Database.Persist.MSSQL
 import Database.Persist.MSSQL.Internal.Backend (escapeName, limitOffset, rewrite)
 import Database.Persist.MSSQL.Internal.Migration (showSqlType, catalogType, normalizeDefault)
 import Database.Persist.MSSQL.Internal.Placeholder
+import Database.Persist.MSSQL.Internal.Upsert (rewriteInsert)
 import Database.Persist.MSSQL.Internal.Value
 
 main :: IO ()
@@ -59,6 +60,16 @@ main = hspec $ do
         "SELECT CASE WHEN EXISTS(SELECT 1 FROM [t] WHERE [a]=?) THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END"
     it "keeps other SQL" $
       rewrite "SELECT 1" `shouldBe` "SELECT 1"
+
+  describe "rewriteInsert" $ do
+    it "puts an insert with a list of columns in IDENTITY_INSERT" $ do
+      let r = maybe "" id (rewriteInsert "INSERT INTO [t]]x]([id],[a]) VALUES (?,?)")
+      T.isInfixOf "COLUMNPROPERTY(OBJECT_ID(N'[t]]x]'), N'id', 'IsIdentity')" r `shouldBe` True
+      T.isInfixOf "SET IDENTITY_INSERT [t]]x] ON" r `shouldBe` True
+      T.isInfixOf "BEGIN TRY INSERT INTO [t]]x]([id],[a]) VALUES (?,?); END TRY" r `shouldBe` True
+      length (filter (== Hole) (parseSql r)) `shouldBe` 2
+    it "keeps the inserts of this backend" $
+      rewriteInsert "INSERT INTO [t] ([a]) OUTPUT INSERTED.[id] VALUES (?)" `shouldBe` Nothing
 
   describe "toArg" $ do
     it "inlines NULL and unescaped literals" $ do

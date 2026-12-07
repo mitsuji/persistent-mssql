@@ -93,5 +93,26 @@ HDBC-mssql の Placeholder、Stream、CodePage はほぼそのまま使える。
 1. SqlBackend と CRUD: 接続（`withMSSQLPool` / `withMSSQLConn`）、値の
    変換、insert / get / select / update / delete、トランザクション、
    ストリーミング、LIMIT / OFFSET。統合テスト。
-2. migration。
-3. persistent-test を通す。upsert、putMany など。
+2. migration。（済）
+3. persistent-test を通す。upsert、putMany など。（済）
+
+フェーズ 1 - 3 は済み。
+
+## フェーズ 3 で決めたこと
+
+- upsert: `MERGE ... OUTPUT INTO @表変数` のあと、その表変数から一意キーの
+  値で行を返す（persistent はパラメータを「レコード、更新、一意キー」の
+  順に渡すので、一意キーの値を最後の SELECT で使う）。NULL を SQL で
+  埋めるため、ソースの値は `CAST(? AS 型)`。
+- putMany / repsertMany: 全レコードを 1 つの `MERGE` で（パラメータは
+  2100 個まで。persistent は分割しない）。
+- insertKey など、キーを指定する insert（`INSERT INTO [t]([id],...)`）は
+  最初の列が IDENTITY のとき `SET IDENTITY_INSERT ON`（TRY / CATCH で
+  必ず OFF に戻す）。
+- NULL を含みうる一意キーは、NULL を除くフィルター付き一意インデックス
+  （SQL Server の UNIQUE 制約は NULL を 1 行しか許さない）。
+- SafeToRemove の列は migration で（安全な変更として）DROP。
+- persistent-test: 202 件通過。スキップは LIMIT を使う生 SQL（3 件）、
+  maxlen を超える値の切り詰め（1 件、SQL Server ではエラー）、自己参照の
+  カスケード外部キー（4 件、SQL Server が作れない）。MigrationIdempotencyTest
+  は MySQL の型を使うので対象外。
