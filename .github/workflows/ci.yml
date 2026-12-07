@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ghc: ${{ fromJSON(github.event_name == 'push' && '["9.2.8", "9.14.2"]' || '["9.2.8", "9.4.8", "9.6.7", "9.8.4", "9.10.3", "9.12.2", "9.14.2"]') }}
+        ghc: ${{ fromJSON(github.event_name == 'push' && '["9.2.8", "9.12.2"]' || '["9.2.8", "9.4.8", "9.6.7", "9.8.4", "9.10.3", "9.12.2"]') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -100,7 +100,7 @@ jobs:
           restore-keys: cabal-${{ runner.os }}-9.6.7-
 
       - name: Build
-        run: cabal build persistent-mssql-integration
+        run: cabal build persistent-mssql-integration persistent-mssql-persistent-test
 
       - name: Wait for SQL Server
         run: |
@@ -117,3 +117,6 @@ jobs:
 
       - name: Integration tests
         run: cabal test persistent-mssql-integration --test-show-details=direct
+
+      - name: The tests of persistent-test
+        run: cabal test persistent-mssql-persistent-test --test-show-details=direct

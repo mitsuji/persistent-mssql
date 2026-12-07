@@ -8,8 +8,74 @@ It is built on [mssql-simple](https://github.com/mitsuji/mssql-simple) and
 SQL Server and Azure SQL Database (TDS 7.4), TLS with certificate validation,
 TDS 8.0 strict encryption and Microsoft Entra ID tokens.
 
-**Status: work in progress** (not on Hackage yet); see
-[docs/plan.md](docs/plan.md) (in Japanese).
+**Status: work in progress** (not on Hackage yet): the `SqlBackend` (queries,
+CRUD, transactions, streaming), migration and upsert work, and pass the tests
+of [persistent-test](https://hackage.haskell.org/package/persistent-test)
+(the tests of the backends of persistent; see below for the few that do not
+apply to SQL Server).
+See [docs/plan.md](docs/plan.md) (in Japanese).
+
+## Usage
+
+```haskell
+import Control.Monad.Logger (runStdoutLoggingT)
+import Database.Persist.Sql
+import Database.Persist.MSSQL
+
+main :: IO ()
+main = runStdoutLoggingT $ withMSSQLPool settings 10 $ \pool ->
+  liftIO $ flip runSqlPool pool $ do
+    ...
+  where
+    settings = defaultConnectSettings
+      { csHost = "localhost"
+      , csDatabase = "test"
+      , csAuthentication = SqlPassword "sa" "..."
+      }
+```
+
+- `PersistNull` is sent as the SQL `NULL` (not as a parameter), so it fits
+  columns of every type.
+- `UTCTime` is a `datetime2` in UTC; `Text` is `nvarchar`; `Rational` is
+  `decimal(38, s)` (`float` when it has no finite decimal expansion).
+- The rows of a query are streamed (`selectSource`): other queries can run
+  on the connection meanwhile (the rest of the rows are then read into
+  memory).
+- `exists` / `existsBy` are rewritten to `SELECT CASE WHEN EXISTS(...)`.
+- `upsert` / `upsertBy` are one `MERGE` statement; so are `putMany` and
+  `repsertMany` (one statement for all the records: at most 2100 values).
+- `insertKey`, `repsert` and the like put a value in the `IDENTITY` column:
+  they run with `SET IDENTITY_INSERT ... ON`.
+
+### Migration
+
+`runMigration` creates and changes the tables in the default schema of the
+user: columns (type, nullability, defaults, computed columns), primary keys,
+unique constraints and foreign keys, read from the catalog views.
+
+- Types: `Text` is `NVARCHAR(MAX)` (`NVARCHAR(n)` with `maxlen=n`),
+  `ByteString` `VARBINARY(MAX)`, `Int` `BIGINT`, `Double` `FLOAT`, `Bool`
+  `BIT`, `Day` `DATE`, `TimeOfDay` `TIME(7)`, `UTCTime` `DATETIME2(7)`,
+  `Rational` `DECIMAL(32,20)`; `sqltype=` for others. The id is
+  `BIGINT IDENTITY(1,1)`.
+- A `Text` or `ByteString` column without `maxlen` in a primary key or a
+  unique constraint is `NVARCHAR(450)` / `VARBINARY(450)` (the columns of an
+  index are limited to 900 / 1700 bytes); a column of a foreign key gets the
+  length of the column it references.
+- `OnDeleteRestrict` / `OnUpdateRestrict` are `NO ACTION`. SQL Server has
+  no cascading (`CASCADE`, `SET NULL`, ...) foreign key of a table to itself
+  ("may cause cycles or multiple cascade paths").
+- A unique key with a nullable column is a unique index filtered on the
+  non-NULL values (`CREATE UNIQUE INDEX ... WHERE [c] IS NOT NULL`): a unique
+  constraint of SQL Server allows one row with NULL, not many as in SQL.
+- A `SafeToRemove` field is dropped.
+- Defaults are named by SQL Server and changed by dropping and adding the
+  default constraint. Defaults and computed columns are compared without
+  parentheses, brackets, spaces and case, as SQL Server keeps them
+  reformatted (`CURRENT_TIMESTAMP` is `getdate()`).
+- A column made `NOT NULL` with a default is filled with the default first.
+- Not handled: a change of the type of a column in an index or a foreign
+  key (drop the constraint first), schemas other than the default one.
 
 ## Build and test
 
@@ -29,6 +95,16 @@ Set `MSSQL_CA_FILE` to validate the server certificate
 (`scripts/mssql-test-cert.sh` installs one from a throw-away CA); otherwise the
 certificate is trusted. To build against local checkouts of mssql-simple /
 ms-tds, put them next to this repository (`../mssql-simple`, `../ms-tds`).
+
+## The tests of persistent-test
+
+`persistent-mssql-persistent-test` runs the tests of persistent-test against
+a SQL Server, as `persistent-mssql-integration` (set `MSSQL_HOST`; it needs
+persistent >= 2.16: `-f -persistent-test` turns it off). Skipped:
+
+- the raw SQL with `LIMIT` (T-SQL has `TOP` and `OFFSET ... FETCH`);
+- the truncation of a value longer than `maxlen` (an error in SQL Server);
+- the cascading foreign keys of a table to itself.
 
 ## License
 

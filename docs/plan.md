@@ -19,7 +19,7 @@ ODBC も HDBC も使わない。
 - persistent >= 2.14（`MkSqlBackendArgs` の形）、mssql-simple >= 0.7.2
   （raw results、ストリーミング）。
 - SQL Server 2012 以降（`OFFSET ... FETCH`）、Azure SQL Database。
-- GHC 9.2 - 9.14。
+- GHC 9.2 - 9.12（9.14 は persistent 2.18.1.0 が template-haskell 2.24 を許さないので、persistent の対応待ち）。
 
 ## 設計
 
@@ -52,19 +52,29 @@ ODBC も HDBC も使わない。
   Day: date、TimeOfDay: time、UTCTime: datetime2（UTC）。
 - 結果: TDS の型から PersistValue へ。varchar はコードページ
   （HDBC-mssql の CodePage と同じ）。
-- 要検討: NULL のパラメータの型。nvarchar の NULL は varbinary の列に
-  暗黙変換できない（HDBC-mssql で判明）。`Maybe ByteString` の列への
-  insert / update が失敗する。insert は EntityDef から列の型がわかるので
-  CAST できるが、update はできない。sql_variant の NULL などを試す。
+- NULL: パラメータにせず SQL の `NULL` を `?` の位置に埋める（決定）。
+  NULL のパラメータはどの型でもどこかの列型に暗黙変換できない
+  （nvarchar → varbinary 不可、varbinary → date 等不可、int → date 等不可、
+  sql_variant は全滅）。Unescaped なリテラルも同様に埋め込む。
+- `SELECT EXISTS(...)`（exists / existsBy）は SQL Server にないので
+  prepare で `SELECT CASE WHEN EXISTS(...) THEN 1 ELSE 0 END` に書き換える。
 
 ### migration
 
-- `INFORMATION_SCHEMA.COLUMNS`、`sys.indexes`、`sys.foreign_keys` などから
-  今の表を読み、EntityDef と比べて CREATE / ALTER を作る。
-- 型: Text は `nvarchar(max)` だとインデックスも UNIQUE も作れない。
-  既定の長さを決める（persistent-mysql の `VARCHAR(n)` と同じ問題。
-  `maxlen` 属性があればそれ、なければ要検討）。
+- `sys.columns`、`sys.default_constraints`、`sys.computed_columns`、
+  `sys.key_constraints`、`sys.foreign_keys` から今の表を読み（既定の
+  スキーマ）、EntityDef と比べて CREATE / ALTER を作る（実装済み）。
+- 型: Text は `nvarchar(max)` だとインデックスも UNIQUE も作れないので、
+  主キー・UNIQUE の列で `maxlen` がなければ `NVARCHAR(450)`（決定）。
+  外部キーの列は参照先の列の長さに合わせる（長さが違うと作れない）。
 - 主キー: `BIGINT IDENTITY(1,1) PRIMARY KEY`。
+- 既定値は SQL Server が名前を付ける制約。変更は DROP CONSTRAINT と
+  ADD DEFAULT。カタログの定義は `((0))`、`(getdate())` のように書き直され
+  ているので、括弧・角括弧・空白・大小文字を無視して比べる。
+- 外部キー・UNIQUE は名前と中身で比べ、違えば作り直す（列の変更より先に
+  DROP、後に ADD）。RESTRICT は NO ACTION。
+- 未対応: インデックスや外部キーに入っている列の型の変更、既定以外の
+  スキーマ。
 
 ### esqueleto
 
@@ -83,5 +93,26 @@ HDBC-mssql の Placeholder、Stream、CodePage はほぼそのまま使える。
 1. SqlBackend と CRUD: 接続（`withMSSQLPool` / `withMSSQLConn`）、値の
    変換、insert / get / select / update / delete、トランザクション、
    ストリーミング、LIMIT / OFFSET。統合テスト。
-2. migration。
-3. persistent-test を通す。upsert、putMany など。
+2. migration。（済）
+3. persistent-test を通す。upsert、putMany など。（済）
+
+フェーズ 1 - 3 は済み。
+
+## フェーズ 3 で決めたこと
+
+- upsert: `MERGE ... OUTPUT INTO @表変数` のあと、その表変数から一意キーの
+  値で行を返す（persistent はパラメータを「レコード、更新、一意キー」の
+  順に渡すので、一意キーの値を最後の SELECT で使う）。NULL を SQL で
+  埋めるため、ソースの値は `CAST(? AS 型)`。
+- putMany / repsertMany: 全レコードを 1 つの `MERGE` で（パラメータは
+  2100 個まで。persistent は分割しない）。
+- insertKey など、キーを指定する insert（`INSERT INTO [t]([id],...)`）は
+  最初の列が IDENTITY のとき `SET IDENTITY_INSERT ON`（TRY / CATCH で
+  必ず OFF に戻す）。
+- NULL を含みうる一意キーは、NULL を除くフィルター付き一意インデックス
+  （SQL Server の UNIQUE 制約は NULL を 1 行しか許さない）。
+- SafeToRemove の列は migration で（安全な変更として）DROP。
+- persistent-test: 202 件通過。スキップは LIMIT を使う生 SQL（3 件）、
+  maxlen を超える値の切り詰め（1 件、SQL Server ではエラー）、自己参照の
+  カスケード外部キー（4 件、SQL Server が作れない）。MigrationIdempotencyTest
+  は MySQL の型を使うので対象外。
