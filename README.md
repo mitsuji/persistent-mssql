@@ -8,12 +8,11 @@ It is built on [mssql-simple](https://github.com/mitsuji/mssql-simple) and
 SQL Server and Azure SQL Database (TDS 7.4), TLS with certificate validation,
 TDS 8.0 strict encryption and Microsoft Entra ID tokens.
 
-**Status: work in progress** (not on Hackage yet): the `SqlBackend` (queries,
-CRUD, transactions, streaming), migration and upsert work, and pass the tests
-of [persistent-test](https://hackage.haskell.org/package/persistent-test)
-(the tests of the backends of persistent; see below for the few that do not
-apply to SQL Server).
-See [docs/plan.md](docs/plan.md) (in Japanese).
+The `SqlBackend` (queries, CRUD, transactions, streaming), migration and
+upsert pass the tests of
+[persistent-test](https://hackage.haskell.org/package/persistent-test) (the
+tests of the backends of persistent; see below for the few that do not apply
+to SQL Server).
 
 ## Usage
 

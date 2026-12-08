@@ -1,10 +1,13 @@
 # Changelog for persistent-mssql
 
-## Unreleased changes
+## 0.1.0.0
 
-- Project skeleton: cabal package, unit / integration test suites, CI.
+First release: a Microsoft SQL Server backend for persistent (2.14 - 2.18),
+built on mssql-simple (>= 0.7.2) and ms-tds, without ODBC.
+
 - The `SqlBackend`: `?` placeholders as parameters of `sp_executesql` (NULL
-  inline), streamed result sets, transactions with isolation levels,
+  inline; the values of a statement of more than 2100 parameters written in
+  its SQL), streamed result sets, transactions with isolation levels,
   `OUTPUT INSERTED` keys, `OFFSET ... FETCH`, `[name]` escaping;
   `withMSSQLPool`, `withMSSQLConn`, `createMSSQLPool`, `openMSSQLConn`.
 - Migration: tables, columns, defaults, computed columns, unique
@@ -12,10 +15,5 @@
   with a nullable column is a filtered unique index.
 - `upsert`, `putMany` and `repsertMany` by `MERGE`; `IDENTITY_INSERT` for
   the inserts with a key.
-- The tests of persistent-test.
-- `limitOffset` takes only an `ORDER BY` of the query itself (not one in a
-  literal, a comment, a subquery or `OVER (...)`).
-- The values of a statement of more than 2100 parameters are written in its
-  SQL.
-- `upsert` with a NULL in a unique key inserts the record (it failed).
-- `putMany` updates the columns of the unique keys too, as MySQL.
+- Passes the tests of persistent-test (but those that do not apply to SQL
+  Server: see the README).
