@@ -76,7 +76,9 @@ test-suite persistent-mssql-test
                   , mssql-simple
                   , bytestring
                   , text
+                  , time
                   , hspec        >= 2.7  && < 2.12
+                  , QuickCheck   >= 2.14 && < 2.17
 
 -- Needs a SQL Server: MSSQL_HOST, MSSQL_PORT, MSSQL_USER, MSSQL_PASSWORD,
 -- MSSQL_DATABASE, MSSQL_CA_FILE (skipped when MSSQL_HOST is not set)
@@ -85,6 +87,8 @@ test-suite persistent-mssql-integration
   type:             exitcode-stdio-1.0
   hs-source-dirs:   test-integration
   main-is:          Main.hs
+  other-modules:    Values
+                    Results
   default-language: Haskell2010
   build-depends:    base
                   , persistent-mssql

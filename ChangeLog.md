@@ -13,3 +13,9 @@
 - `upsert`, `putMany` and `repsertMany` by `MERGE`; `IDENTITY_INSERT` for
   the inserts with a key.
 - The tests of persistent-test.
+- `limitOffset` takes only an `ORDER BY` of the query itself (not one in a
+  literal, a comment, a subquery or `OVER (...)`).
+- The values of a statement of more than 2100 parameters are written in its
+  SQL.
+- `upsert` with a NULL in a unique key inserts the record (it failed).
+- `putMany` updates the columns of the unique keys too, as MySQL.

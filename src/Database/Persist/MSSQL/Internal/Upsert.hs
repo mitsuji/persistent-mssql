@@ -24,7 +24,8 @@ import Database.Persist.MSSQL.Internal.Migration (showSqlType)
 -- the entity (@??@).
 --
 -- The rows of @OUTPUT@ go through a table variable: they are filtered with
--- the values of the unique key, which come last.
+-- the values of the unique key, which come last. A NULL in the key matches
+-- no row: the record is inserted.
 upsertSql :: EntityDef -> NonEmpty (FieldNameHS, FieldNameDB) -> Text -> Text
 upsertSql ent uniqs updates = T.concat
   [ "SET NOCOUNT ON; "
@@ -37,7 +38,9 @@ upsertSql ent uniqs updates = T.concat
   , " WHEN NOT MATCHED THEN ", insertFromSource
   , " OUTPUT ", commas [ "INSERTED." <> escapeF (fieldDB f) | f <- columns ], " INTO @pm_out; "
   , "SELECT ?? FROM @pm_out AS ", table
-  , " WHERE ", ands [ table <> "." <> escapeF u <> " = ?" | u <- uniqNames ]
+  -- the values of the key (NULL, of a nullable key, too)
+  , " WHERE EXISTS (SELECT ", commas [ table <> "." <> escapeF u | u <- uniqNames ]
+  , " INTERSECT SELECT ", commas [ "?" | _ <- uniqNames ], ")"
   ]
   where
     table = escapeE (getEntityDBName ent)
@@ -69,7 +72,8 @@ repsertManySql ent n = case getEntityId ent of
     sql = mergeRows ent n fields [map fieldDB (NEL.toList (getEntityKeyFields ent))]
 
 -- | @MERGE@ of rows of the given fields, matched by any of the keys; the
--- matched rows are updated (but the columns of the keys).
+-- matched rows are updated (all the fields but the primary key, as
+-- @ON DUPLICATE KEY UPDATE@ of MySQL: the columns of a unique key too).
 mergeRows :: EntityDef -> Int -> [FieldDef] -> [[FieldNameDB]] -> Text
 mergeRows ent n fields keys = T.concat
   [ "MERGE INTO ", table, " WITH (HOLDLOCK)"
@@ -86,7 +90,7 @@ mergeRows ent n fields keys = T.concat
     row = "(" <> commas (map castParam fields) <> ")"
     match c = table <> "." <> escapeF c <> " = " <> src <> "." <> escapeF c
     inserted = [ fieldDB f | f <- fields, isNothing (fieldGenerated f) ]
-    keyCols = concat keys ++ map fieldDB (NEL.toList (getEntityKeyFields ent))
+    keyCols = map fieldDB (NEL.toList (getEntityKeyFields ent))
     updated = filter (`notElem` keyCols) inserted
 
 -- | Run an insert with @IDENTITY_INSERT@ on when the column is the
