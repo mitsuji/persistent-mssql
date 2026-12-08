@@ -60,7 +60,7 @@ library
                   , resourcet      >= 1.2  && < 1.4
                   , monad-logger   >= 0.3  && < 0.4
                   , unliftio-core  >= 0.2  && < 0.3
-                  , resource-pool  >= 0.2  && < 0.5
+                  , resource-pool  >= 0.2  && < 0.6
                   , vault          >= 0.3  && < 0.4
 
 test-suite persistent-mssql-test
