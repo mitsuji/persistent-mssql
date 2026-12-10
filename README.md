@@ -8,6 +8,11 @@ It is built on [mssql-simple](https://github.com/mitsuji/mssql-simple) and
 SQL Server and Azure SQL Database (TDS 7.4), TLS with certificate validation,
 TDS 8.0 strict encryption and Microsoft Entra ID tokens.
 
+**Documentation:** <https://mitsuji.github.io/mssql-simple/persistent-mssql.html>
+([日本語](https://mitsuji.github.io/mssql-simple/ja/persistent-mssql.html)):
+connecting, queries, insert / update / delete, migration, transactions and errors,
+with examples that are built and run in CI.
+
 The `SqlBackend` (queries, CRUD, transactions, streaming), migration and
 upsert pass the tests of
 [persistent-test](https://hackage.haskell.org/package/persistent-test) (the
