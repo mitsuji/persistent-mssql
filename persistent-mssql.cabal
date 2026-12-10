@@ -10,7 +10,7 @@ description:
   .
   Please see the README on GitHub at <https://github.com/mitsuji/persistent-mssql#readme>
 category:            Database
-homepage:            https://github.com/mitsuji/persistent-mssql#readme
+homepage:            https://mitsuji.github.io/mssql-simple/persistent-mssql.html
 bug-reports:         https://github.com/mitsuji/persistent-mssql/issues
 license:             BSD-3-Clause
 license-file:        LICENSE
